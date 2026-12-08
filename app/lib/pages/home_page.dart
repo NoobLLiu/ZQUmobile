@@ -65,6 +65,12 @@ class HomePage extends StatelessWidget {
           icon: Icons.meeting_room_outlined,
           route: '/empty-rooms',
         ),
+        HomeFeature(
+          title: 'WPS表单快报',
+          subtitle: '识别表单题目、预填并按开放时间定时提交，抢报名',
+          icon: Icons.assignment_outlined,
+          route: '/wps-form',
+        ),
       ],
     ),
     HomeSection(

@@ -21,6 +21,7 @@ import 'pages/profile_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/timetable_page.dart';
 import 'pages/utility_page.dart';
+import 'pages/wps_form_page.dart';
 import 'services/profile_repository.dart';
 import 'services/utility_reminder.dart';
 import 'widgets/app_bar_title.dart';
@@ -68,6 +69,7 @@ class ZhangShangZhaoYuanApp extends StatelessWidget {
                 '/express': (ctx) => const ExpressStationPage(),
                 '/attachment': (ctx) => const AttachmentSchedulePage(),
                 '/empty-rooms': (ctx) => const EmptyClassroomPage(),
+                '/wps-form': (ctx) => const WpsFormPage(),
               },
             );
           },
