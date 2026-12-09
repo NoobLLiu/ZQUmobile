@@ -251,9 +251,10 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
         return;
 
       case 'unsupported':
+        final reason = (j['reason'] ?? '当前页面不是可用的表单填写页').toString();
         setState(() {
           _pageReady = false;
-          _unsupportedReason = (j['reason'] ?? '当前页面不是可用的表单填写页').toString();
+          _unsupportedReason = reason;
         });
         return;
 
@@ -279,7 +280,7 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
         _addLog(
           (j['message'] ?? '').toString(),
           (j['level'] ?? 'info').toString(),
-          at: (j['at'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+          (j['at'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
         );
         return;
 
@@ -368,7 +369,7 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
     await WpsFormRepository.saveTask(key, state);
   }
 
-  void _addLog(String message, String level, {int? at}) {
+  void _addLog(String message, [String level = 'info', int? at]) {
     if (message.isEmpty) return;
     final entry = WpsLogEntry(
       at: at ?? DateTime.now().millisecondsSinceEpoch,
@@ -1510,7 +1511,7 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
                 const Spacer(),
                 ValueListenableBuilder<String>(
                   valueListenable: _countdown,
-                  builder: (_, value, __) => Text(
+                  builder: (_, value, _) => Text(
                     value,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,

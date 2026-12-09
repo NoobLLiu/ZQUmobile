@@ -39,7 +39,7 @@ String formatBeijingInput(int ms) {
       '${d.day.toString().padLeft(2, '0')}T'
       '${d.hour.toString().padLeft(2, '0')}:'
       '${d.minute.toString().padLeft(2, '0')}:'
-      '${d.second.toString().padStart(2, '0')}';
+      '${d.second.toString().padLeft(2, '0')}';
 }
 
 /// 把毫秒时间戳格式化成北京时间 `yyyy-MM-dd HH:mm:ss +08:00`（日志用）。
@@ -59,14 +59,15 @@ String formatBeijingClock(int ms) {
 }
 
 /// 倒计时文本：`[N天 ]HH:mm:ss`。
+String _pad2(int v) => v.toString().padLeft(2, '0');
+
 String formatCountdown(int remainingMs) {
   final seconds = remainingMs <= 0 ? 0 : (remainingMs / 1000).ceil();
   final days = seconds ~/ 86400;
-  final hh = (seconds ~/ 3600) % 24;
-  final mm = (seconds ~/ 60) % 60;
-  final ss = seconds % 60;
-  final pad = (int v) => v.toString().padLeft(2, '0');
-  return '${days > 0 ? '$days天 ' : ''}${pad(hh)}:${pad(mm)}:${pad(ss)}';
+  return '${days > 0 ? '$days天 ' : ''}'
+      '${_pad2((seconds ~/ 3600) % 24)}:'
+      '${_pad2((seconds ~/ 60) % 60)}:'
+      '${_pad2(seconds % 60)}';
 }
 
 /// 下一次定时器等待多久（毫秒）。
