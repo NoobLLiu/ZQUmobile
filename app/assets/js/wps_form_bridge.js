@@ -371,10 +371,45 @@
     }
   }
 
-  /** 只重新读一次页面上的「开始时间」提示（不重新拉接口）。 */
+  let knownOpening = '';
+  let openingCheck = false;
+
+  /** 读取页面上的「开始时间」提示并回传给 Flutter。 */
   function detectOpening() {
     const header = document.querySelector('[class*=timeError]');
-    post('opening', { detected: openingTime(header?.innerText || header?.textContent || '') });
+    const detected = openingTime(header?.innerText || header?.textContent || '');
+    if (detected) knownOpening = detected;
+    post('opening', { detected });
+  }
+
+  // 开放时间提示可能晚于脚本注入才渲染（与原脚本的 MutationObserver 一致）。
+  // 页面上出现 [class*=timeError] 节点就再读一次，让「跟随问卷开放时间」自动同步。
+  try {
+    new MutationObserver(records => {
+      if (openingCheck || !records.some(r => {
+        const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        return (
+          el?.closest('[class*=timeError]') ||
+          Array.from(r.addedNodes).some(n =>
+            n.nodeType === 1 &&
+            (n.matches('[class*=timeError]') || n.querySelector('[class*=timeError]')),
+          )
+        );
+      })) return;
+      openingCheck = true;
+      requestAnimationFrame(() => {
+        openingCheck = false;
+        const header = document.querySelector('[class*=timeError]');
+        const detected = openingTime(header?.innerText || header?.textContent || '');
+        // 同一值不必重复回传，避免日志刷屏。
+        if (detected && detected !== knownOpening) {
+          knownOpening = detected;
+          post('opening', { detected });
+        }
+      });
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  } catch (_) {
+    /* 页面结构异常时忽略，仍有 detectOpening() 兜底 */
   }
 
   // ---------------------------------------------------------------- 预检
