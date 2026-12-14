@@ -27,6 +27,10 @@ import 'services/utility_reminder.dart';
 import 'widgets/app_bar_title.dart';
 import 'widgets/update_flow.dart';
 
+/// 品牌主色：固定蓝色种子，供 MIUIX 与 Material 主题共用。
+/// 旧版用 Monet 壁纸取色（keyColor 为空），主题会随壁纸变成紫色。
+const Color kBrandSeed = Color(0xFF0F5EAC);
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // 若用户开启了水电余额提醒，恢复整点/半点的定时查询。
@@ -45,21 +49,19 @@ class ZhangShangZhaoYuanApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // MiuixSystemTheme 跟随系统明暗；MiuixThemeController 进一步启用 Monet
-    // 动态取色（Android 读壁纸，其他平台回退固定种子），Material 主题随之联动。
+    // MiuixSystemTheme 跟随系统明暗；MiuixThemeController 用固定品牌蓝作种子
+    // 派生 Monet 配色（不再读壁纸取色），Material 主题由同一色值派生，保持一致。
     return MiuixSystemTheme(
       child: MiuixThemeController(
         colorSchemeMode: MiuixColorSchemeMode.monetSystem,
+        keyColor: kBrandSeed,
         child: Builder(
           builder: (context) {
             final miuixTheme = MiuixTheme.of(context);
             return MaterialApp(
               title: '掌上砚园',
               debugShowCheckedModeBanner: false,
-              theme: _buildTheme(
-                miuixTheme.brightness,
-                miuixTheme.colors.primary,
-              ),
+              theme: _buildTheme(miuixTheme.brightness),
               home: const RootShell(),
               routes: {
                 '/timetable': (ctx) => const TimetablePage(),
@@ -78,10 +80,10 @@ class ZhangShangZhaoYuanApp extends StatelessWidget {
     );
   }
 
-  /// 种子色来自 Monet 当前主题，深浅模式由系统亮度决定。
-  static ThemeData _buildTheme(Brightness brightness, Color seed) {
+  /// 种子色固定为品牌蓝，深浅模式由系统亮度决定。
+  static ThemeData _buildTheme(Brightness brightness) {
     final scheme = ColorScheme.fromSeed(
-      seedColor: seed,
+      seedColor: kBrandSeed,
       brightness: brightness,
     );
     return ThemeData(
