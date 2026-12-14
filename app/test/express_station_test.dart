@@ -204,12 +204,13 @@ void main() {
   });
 
   group('预录入数据', () {
-    test('校内 2 家、东门 4 家且带校门时间，南门 / 北门各 1 家待补充', () {
+    test('校内 3 家、东门 4 家且带校门时间，南门 / 北门各 1 家待补充', () {
       final campus = _group('校内');
       expect(campus.gateHours, isNull);
-      expect(campus.stations, hasLength(2));
+      expect(campus.stations, hasLength(3));
       expect(_station('京东快递站').hours!.format(), '10:00-19:00');
       expect(_station('顺丰营业点').hours!.format(), '10:00-19:00');
+      expect(_station('邮政自提点').hours!.format(), '10:00-19:00');
 
       final east = _group('东门');
       expect(east.gateHours!.format(), '07:00-23:00');
@@ -250,6 +251,7 @@ void main() {
       expect(find.text('校门开放 07:00-23:00'), findsOneWidget);
       expect(find.text('京东快递站'), findsOneWidget);
       expect(find.text('顺丰营业点'), findsOneWidget);
+      expect(find.text('邮政自提点'), findsOneWidget);
       expect(find.text('东门菜鸟驿站'), findsOneWidget);
       expect(find.text('菜鸟の茶驿站'), findsOneWidget);
       expect(find.text('南门车库驿站'), findsOneWidget);
@@ -257,8 +259,8 @@ void main() {
       // 顶部不再显示当前时间与刷新提示
       expect(find.textContaining('每 30 秒'), findsNothing);
       expect(find.textContaining('现在 '), findsNothing);
-      // 校内 2 家 + 东门 4 家全部营业中
-      expect(find.text('营业中'), findsNWidgets(6));
+      // 校内 3 家 + 东门 4 家全部营业中
+      expect(find.text('营业中'), findsNWidgets(7));
       // 南门 / 北门两张灰卡
       expect(find.text('数据待补充'), findsNWidgets(2));
       expect(find.text('营业时间待录入'), findsNWidgets(2));
@@ -275,9 +277,9 @@ void main() {
     testWidgets('未营业时提示开门时间（周三 08:00）', (tester) async {
       await pumpPage(tester, clock: () => _at(28, 8));
 
-      // 菜鸟驿站已改为 10:00 开门，6 家全部未到开门时间
+      // 菜鸟驿站已改为 10:00 开门，7 家全部未到开门时间
       expect(find.text('营业中'), findsNothing);
-      expect(find.text('未营业 · 10:00 开门'), findsNWidgets(6));
+      expect(find.text('未营业 · 10:00 开门'), findsNWidgets(7));
     });
 
     testWidgets('距打烊不足 30 分钟显示剩余分钟（周三 22:50）', (tester) async {
@@ -285,15 +287,15 @@ void main() {
 
       // 菜鸟驿站 23:00 关门，剩 10 分钟
       expect(find.text('即将打烊 · 剩 10 分钟'), findsOneWidget);
-      // 其余五家均已打烊
-      expect(find.text('已打烊'), findsNWidgets(5));
+      // 其余六家均已打烊
+      expect(find.text('已打烊'), findsNWidgets(6));
     });
 
     testWidgets('距开门不足 30 分钟显示黄色「即将营业」（周三 09:40）', (tester) async {
       await pumpPage(tester, clock: () => _at(28, 9, 40));
 
-      // 6 家都是 10:00 开门，还有 20 分钟
-      expect(find.text('即将营业 · 还有 20 分钟'), findsNWidgets(6));
+      // 7 家都是 10:00 开门，还有 20 分钟
+      expect(find.text('即将营业 · 还有 20 分钟'), findsNWidgets(7));
       expect(find.text('未营业 · 10:00 开门'), findsNothing);
       expect(find.text('营业中'), findsNothing);
       expect(find.text('数据待补充'), findsNWidgets(2));
@@ -305,7 +307,7 @@ void main() {
       // 肯德基旁驿站周五 11:00 开门，还有 30 分钟 → 黄色「即将营业」
       expect(find.text('即将营业 · 还有 30 分钟'), findsOneWidget);
       expect(find.text('今日 11:00-20:50'), findsOneWidget);
-      expect(find.text('营业中'), findsNWidgets(5));
+      expect(find.text('营业中'), findsNWidgets(6));
     });
 
     testWidgets('点分组栏可折叠/展开该组', (tester) async {
@@ -331,15 +333,15 @@ void main() {
       var fakeNow = _at(28, 15);
       await pumpPage(tester, clock: () => fakeNow);
 
-      expect(find.text('营业中'), findsNWidgets(6));
+      expect(find.text('营业中'), findsNWidgets(7));
 
       // 时间走到 20:40，推进 30 秒触发定时器
       fakeNow = _at(28, 20, 40);
       await tester.pump(const Duration(seconds: 30));
       await tester.pumpAndSettle();
 
-      // 校内两家 19:00 已打烊
-      expect(find.text('已打烊'), findsNWidgets(2));
+      // 校内三家 19:00 已打烊
+      expect(find.text('已打烊'), findsNWidgets(3));
       // 申通与肯德基（周三默认 10:00-21:00）→ 剩 20 分钟，双双转黄
       expect(find.text('即将打烊 · 剩 20 分钟'), findsNWidgets(2));
       // 菜鸟与菜鸟の茶仍在营业
