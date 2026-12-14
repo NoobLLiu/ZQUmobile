@@ -7,8 +7,9 @@
 ///   - 页面内注入 assets/js/wps_form_bridge.js，把「取题 / 构造答案 / 发一次请求」
 ///     交给页面，Flutter 只负责界面、预填落库与定时调度。
 ///
-/// 定时在 Dart 侧（[nextDelay] 逐步逼近），到点调用脚本的 fire 发一次；
-/// 发送结果不确定时标记 unknown，**不会自动重发**。
+/// 定时在 Dart 侧（[nextDelay] 逐步逼近），到点调用脚本的 fire；
+/// WPS 明确返回 13018「表单尚未开始填写」时按 10ms 间隔重试直到成功一次
+/// （该响应不会产生提交记录），其他结果不确定时标记 unknown，**不会自动重发**。
 ///
 /// 目前需要保持应用在前台：切到后台或锁屏时系统会冻结定时器，
 /// 回到前台会自动补一次检查（超过预定时间 90 秒则停止，不补发）。
@@ -80,6 +81,11 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
   /// 等待 fire 结果。
   Completer<Map<String, dynamic>>? _fireCompleter;
 
+  /// fire 期间的消息看门狗：任何回传都会续期；超过 [kFireIdleTimeout] 没有任何
+  /// 消息才判定脚本卡死。重试期间每次尝试都有回传，所以不会被误判超时。
+  Timer? _fireWatchdog;
+  static const Duration kFireIdleTimeout = Duration(seconds: 40);
+
   @override
   void initState() {
     super.initState();
@@ -92,6 +98,7 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _submitTimer?.cancel();
     _countTimer?.cancel();
+    _fireWatchdog?.cancel();
     for (final c in _textControllers.values) {
       c.dispose();
     }
@@ -236,6 +243,14 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
     }
     if (j == null) return;
 
+    // fire 等待期间，脚本的任何回传都说明它还活着，重置看门狗；
+    // 这样 13018 重试（每次尝试都有日志）不会被误判成超时。
+    if (_fireCompleter != null &&
+        !_fireCompleter!.isCompleted &&
+        ['log', 'retrying'].contains((j['type'] ?? '').toString())) {
+      _armFireWatchdog();
+    }
+
     switch ((j['type'] ?? '').toString()) {
       case 'ready':
         final urlId = (j['urlId'] ?? '').toString();
@@ -282,6 +297,19 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
           (j['level'] ?? 'info').toString(),
           (j['at'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
         );
+        return;
+
+      case 'retrying':
+        // WPS 返回 13018「表单尚未开始填写」后，脚本正在按间隔重试。
+        final interval = (j['interval'] as num?)?.toInt() ?? 10;
+        final attempt = (j['attempt'] as num?)?.toInt() ?? 0;
+        _addLog('表单尚未开始填写，正在每 $interval ms 重试（已尝试 $attempt 次）。');
+        if (mounted && _task.phase == WpsPhase.sending) {
+          setState(() => _task = _task.copyWith(
+                message: '表单尚未开放填写，正在每 $interval ms 重试直到成功一次；可点「取消」停止重试。',
+              ));
+          unawaited(_persistTask(_task));
+        }
         return;
 
       case 'result':
@@ -652,7 +680,14 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
 
   Future<void> _cancel([String message = '定时已取消，预填内容仍保留。']) async {
     if (_task.phase == WpsPhase.sending) {
-      setState(() => _error = '请求已经发出，不能撤销。请查看提交结果。');
+      // 已发出的请求无法撤回，但可以请求停止「尚未开始填写」的重试循环。
+      final cancelController = _controller;
+      if (cancelController != null) {
+        unawaited(cancelController
+            .runJavaScript('window.__zsyWps && window.__zsyWps.cancel();')
+            .catchError((Object _) {}));
+      }
+      _addLog('已请求停止：若本次提交未被记录，将不再重试。');
       return;
     }
     _submitTimer?.cancel();
@@ -729,9 +764,12 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
 
     final completer = Completer<Map<String, dynamic>>();
     _fireCompleter = completer;
+    _armFireWatchdog();
     try {
       await c.runJavaScript('window.__zsyWps && window.__zsyWps.fire($triggerAt);');
     } catch (e) {
+      _fireWatchdog?.cancel();
+      _fireWatchdog = null;
       _fireCompleter = null;
       _finish(
         WpsPhase.unknown,
@@ -744,13 +782,10 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
 
     Map<String, dynamic> res;
     try {
-      res = await completer.future.timeout(const Duration(seconds: 40));
-    } on TimeoutException {
-      _fireCompleter = null;
-      res = <String, dynamic>{
-        'phase': 'unknown',
-        'message': '请求结果未知：等待响应超时。请先核对网页记录，不会自动重发。',
-      };
+      res = await completer.future;
+    } finally {
+      _fireWatchdog?.cancel();
+      _fireWatchdog = null;
     }
     final timing = res['timing'] is Map
         ? Map<String, dynamic>.from(res['timing'] as Map)
@@ -762,6 +797,23 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
       {...sending.timing, ...timing},
       (res['seq'] ?? '').toString(),
     );
+  }
+
+  /// fire 期间的看门狗：40 秒没有任何脚本回传才判定卡死。
+  /// 13018 重试期间每次尝试都会回传 log/retrying，因此会不断续期。
+  void _armFireWatchdog() {
+    _fireWatchdog?.cancel();
+    _fireWatchdog = Timer(kFireIdleTimeout, () {
+      final completer = _fireCompleter;
+      _fireCompleter = null;
+      _fireWatchdog = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(<String, dynamic>{
+          'phase': 'unknown',
+          'message': '请求结果未知：等待响应超时（40 秒无回传）。请先核对网页记录，不会自动重发。',
+        });
+      }
+    });
   }
 
   void _finish(
@@ -788,7 +840,11 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
     _submitTimer = null;
     _countTimer?.cancel();
     _countTimer = null;
-    _countdown.value = phase == WpsPhase.success ? '提交成功' : '提交已结束，请查看结果';
+    _countdown.value = phase == WpsPhase.success
+        ? '提交成功'
+        : phase == WpsPhase.cancelled
+            ? '已停止重试'
+            : '提交已结束，请查看结果';
     _addLog(
       message,
       phase == WpsPhase.success
@@ -1382,6 +1438,11 @@ class _WpsFormPageState extends State<WpsFormPage> with WidgetsBindingObserver {
                 const SizedBox(height: 4),
                 Text(
                   metric('响应耗时', duration == null ? '—' : '$duration ms'),
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  metric('提交次数', (t['attempts'] as num?)?.toString() ?? '—'),
                   style: theme.textTheme.bodySmall,
                 ),
               ],

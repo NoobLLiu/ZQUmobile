@@ -1,11 +1,12 @@
 /*
  * WPS 表单快报 —— 页面内桥接脚本（注入到 f.wps.cn / f.kdocs.cn 的表单填写页）。
  *
- * 作用：把「读取题目 / 构造答案 / 提交参数 / CSRF / 单次发送 / 诊断脱敏」
+ * 作用：把「读取题目 / 构造答案 / 提交参数 / CSRF / 发送与重试 / 诊断脱敏」
  * 这些必须在页面上下文里完成的事（要带浏览器登录 Cookie、要写 csrf Cookie）
  * 封装成 window.__zsyWps 的几个方法，Flutter 侧只负责界面、预填存储与定时。
  *
- * 核心逻辑移植自 DreamYuande 的 wps-form-prefill-helper 1.0.4（MIT License）：
+ * 核心逻辑移植自 NoobLLiu/wps-form-prefill-helper_ForZQU（上游 DreamYuande，
+ * MIT License），含 2026-12-14 新增的 13018「尚未开始填写」重试机制：
  *
  * MIT License
  *
@@ -32,6 +33,7 @@
  * 与原脚本的差异：
  *   - 去掉油猴 API（GM_*）、Shadow DOM 面板与日志页，改为向 Flutter 通道回传；
  *   - 定时器改由 Flutter 侧调度，这里只提供 arm（预检 + 构造 payload）与 fire（发一次）；
+ *   - 13018 响应不产生记录，按间隔重试直到成功一次；其他异常仍不自动重发；
  *   - 不支持考试、附件、签名、验证码、名单、接龙、跳题等特殊流程（与原脚本一致）。
  */
 (() => {
@@ -55,6 +57,10 @@
 
   const TEXT = { SIMPLE: 1 };
   const CHOICE = { RADIO: 1, CHECKBOX: 1, SELECT: 1 };
+  // WPS 明确表示「表单尚未开始填写」的业务码：该响应不会产生提交记录，可以安全重试。
+  const NOT_STARTED_CODE = 13018;
+  // 重试间隔（毫秒），与上游脚本默认值一致；Flutter 侧可在 arm 时覆盖。
+  const RETRY_INTERVAL_MS = 10;
   const clean = s => String(s ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
   const supported = q => q.type in TEXT || q.type in CHOICE;
 
@@ -158,6 +164,13 @@
       phoneNumber: '',
       editVersion: Number(schema.form.editVersion || 0),
     };
+  }
+
+  const isNotStarted = result => Number(result?.code) === NOT_STARTED_CODE;
+  function notStartedError(summary) {
+    const error = new Error(`表单尚未开始填写（${NOT_STARTED_CODE}）；${summary}`);
+    error.notStarted = true;
+    return error;
   }
 
   function readCookie(doc, name) {
@@ -297,6 +310,7 @@
   let schema = null;
   let required = new Set();
   let armed = null; // { payload, target, owner }
+  let retryStop = false; // 发送中「请求停止」：不撤回已发的请求，但不再继续重试
 
   // ---------------------------------------------------------------- 读取题目
 
@@ -465,8 +479,12 @@
       const answers = buildAnswers(schema.questions, cfg?.values || {}, required);
       const payload = payloadFor(schema, answers);
       ensureCsrf();
-      armed = { payload, target, owner: OWNER };
-      log(`启动检查：计划 ${fullTime(target)}；开放 ${fullTime(schema.startTime)}；答案 ${Object.keys(answers).length} 项（内容隐藏）`);
+      const interval = Number(cfg?.retryIntervalMs) > 0
+        ? Math.floor(Number(cfg.retryIntervalMs))
+        : RETRY_INTERVAL_MS;
+      armed = { payload, target, owner: OWNER, retryIntervalMs: interval };
+      retryStop = false;
+      log(`启动检查：计划 ${fullTime(target)}；开放 ${fullTime(schema.startTime)}；答案 ${Object.keys(answers).length} 项（内容隐藏）；未开放重试间隔 ${interval} ms`);
       post('armResult', { reqId, ok: true, answerCount: Object.keys(answers).length, target });
     } catch (e) {
       armed = null;
@@ -475,6 +493,8 @@
   }
 
   function cancel() {
+    // 发送中可能已经在重试循环里：不撤回已发出的请求，但请求停止后续重试。
+    retryStop = true;
     armed = null;
   }
 
@@ -490,7 +510,7 @@
     return id;
   }
 
-  async function send(payload, timing) {
+  async function send(payload, timing, attempt = 1) {
     const csrf = ensureCsrf();
     if (!csrf || !schema?.form.token) throw new Error('WPS页面校验已失效，请核对记录后刷新。');
     const controller = new AbortController();
@@ -508,7 +528,9 @@
     const secrets = diagnosticSecrets(payload, [csrf, schema.form.token, device]);
     const headers = { 'Content-Type': 'application/json', 'Client-Type': 'pc', Deviceid: device, Channel: '' };
     const started = performance.now();
-    timing.requestAt = Date.now();
+    const requestAt = Date.now();
+    timing.requestAt ??= requestAt; // 首次发出时间保留，重试不覆盖
+    const detail = attempt <= 1; // 重试期间只记结果行，避免日志刷屏
     try {
       // 在任何日志回传之前启动网络请求。
       const pending = fetch(`${API}/ksform/api/v3/campaign/${encodeURIComponent(urlId)}`, {
@@ -518,68 +540,83 @@
         body,
         signal: controller.signal,
       });
-      log(`请求已发起，比计划时间晚 ${timing.requestAt - timing.target} ms`, 'info');
-      log(
-        `发送信息：POST ${API}/ksform/api/v3/campaign/${urlId}；JSON；携带浏览器会话；校验值已取得；答案 ${
-          Object.keys(payload.answerJson?.answers || {}).length
-        } 项（内容隐藏）`,
-      );
-      log(
-        `提交参数检查：answerJson.answersProperty.commitInfo.optionId=${
-          payload.answerJson?.answersProperty?.commitInfo?.optionId || '缺失'
-        }；optionText为空=${
-          payload.answerJson?.answersProperty?.commitInfo?.optionText === '' ? '是' : '否'
-        }`,
-      );
-      log(
-        `发送环境：开放 ${fullTime(schema.startTime)}；距开放 ${timing.requestAt - schema.startTime} ms；页面 ${
-          document.hidden ? '后台' : '前台'
-        }；联网 ${navigator.onLine ? '是' : '否'}`,
-      );
+      if (detail) {
+        log(`请求已发起，比计划时间晚 ${requestAt - timing.target} ms`, 'info');
+        log(
+          `发送信息：POST ${API}/ksform/api/v3/campaign/${urlId}；JSON；携带浏览器会话；校验值已取得；答案 ${
+            Object.keys(payload.answerJson?.answers || {}).length
+          } 项（内容隐藏）`,
+        );
+        log(
+          `提交参数检查：answerJson.answersProperty.commitInfo.optionId=${
+            payload.answerJson?.answersProperty?.commitInfo?.optionId || '缺失'
+          }；optionText为空=${
+            payload.answerJson?.answersProperty?.commitInfo?.optionText === '' ? '是' : '否'
+          }`,
+        );
+        log(
+          `发送环境：开放 ${fullTime(schema.startTime)}；距开放 ${requestAt - schema.startTime} ms；页面 ${
+            document.hidden ? '后台' : '前台'
+          }；联网 ${navigator.onLine ? '是' : '否'}`,
+        );
+      }
       const response = await pending;
       timing.responseAt = Date.now();
       timing.duration = Math.round(performance.now() - started);
       timing.httpStatus = response.status || 200;
-      const serverDate = response.headers?.get?.('Date');
-      if (serverDate && Number.isFinite(Date.parse(serverDate))) {
-        timing.serverDate = Date.parse(serverDate);
-      }
-      log(`收到响应 HTTP ${timing.httpStatus}，往返 ${timing.duration} ms`);
       const contentType = response.headers?.get?.('Content-Type') || '响应头未公开';
-      log(
-        `响应信息：类型 ${safeDiagnostic(contentType, secrets, 120)}；跳转 ${
-          response.redirected ? '是' : '否'
-        }；最终地址 ${safeDiagnostic(response.url || '未提供', secrets, 180)}`,
-      );
-      for (const name of ['X-Request-Id', 'X-Trace-Id', 'Request-Id', 'Trace-Id']) {
-        const value = response.headers?.get?.(name);
-        if (value) log(`请求追踪：${name}=${safeDiagnostic(value, secrets, 180)}`);
-      }
       // 错误响应也必须读取正文，否则会丢掉服务器原因。
       const text = await response.text();
       const diagnostic = responseDiagnostic(text, secrets);
+      const notStarted = isNotStarted(diagnostic.result);
+      // 重试期间只保留每次尝试的结果行，不刷掉首轮的关键诊断。
+      const fullDetail = detail || !notStarted;
+      if (fullDetail) {
+        const serverDate = response.headers?.get?.('Date');
+        if (serverDate && Number.isFinite(Date.parse(serverDate))) timing.serverDate = Date.parse(serverDate);
+        log(`收到响应 HTTP ${timing.httpStatus}，往返 ${timing.duration} ms`);
+        log(
+          `响应信息：类型 ${safeDiagnostic(contentType, secrets, 120)}；跳转 ${
+            response.redirected ? '是' : '否'
+          }；最终地址 ${safeDiagnostic(response.url || '未提供', secrets, 180)}`,
+        );
+        for (const name of ['X-Request-Id', 'X-Trace-Id', 'Request-Id', 'Trace-Id']) {
+          const value = response.headers?.get?.(name);
+          if (value) log(`请求追踪：${name}=${safeDiagnostic(value, secrets, 180)}`);
+        }
+      }
       timing.bodyAt = Date.now();
       timing.responseType = safeDiagnostic(contentType, secrets, 120);
       timing.serverSummary = diagnostic.summary;
-      log(`响应正文：${text.length} 字符；安全摘要：${diagnostic.summary}`, response.ok ? 'info' : 'error');
+      if (fullDetail) log(`响应正文：${text.length} 字符；安全摘要：${diagnostic.summary}`, response.ok ? 'info' : 'error');
+      if (attempt > 1 || notStarted) {
+        const offset = requestAt - timing.target;
+        log(
+          `第 ${attempt} 次尝试：HTTP ${timing.httpStatus}；业务码 ${diagnostic.result?.code ?? '未知'}${
+            notStarted ? '（表单尚未开始填写，未记录）' : ''
+          }；往返 ${timing.duration} ms；距计划 ${offset >= 0 ? '+' : ''}${offset} ms`,
+          notStarted ? 'error' : 'info',
+        );
+      }
       const commitRejected = response.status === 403 && diagnostic.result?.code === 13057;
       if (commitRejected) {
         log('WPS明确拒绝：13057 提交选项出错。请重新识别表单并核对提交按钮编号；不会自动重发。', 'error');
       }
       if (!response.ok && !commitRejected) {
-        if (response.status === 401) log('诊断提示：HTTP 401，请在WPS原页面核对登录状态。', 'error');
-        if (response.status === 403) {
-          log('诊断提示：HTTP 403；需结合上方服务器摘要判断登录、CSRF、请求签名或访问限制，不能只凭状态码定因。', 'error');
-          if (schema.startTime > timing.requestAt) {
-            log(`时间检查：本次请求早于开放 ${schema.startTime - timing.requestAt} ms。`, 'error');
+        if (fullDetail && response.status === 401) log('诊断提示：HTTP 401，请在WPS原页面核对登录状态。', 'error');
+        if (fullDetail && response.status === 403) {
+          if (!notStarted) log('诊断提示：HTTP 403；需结合上方服务器摘要判断登录、CSRF、请求签名或访问限制，不能只凭状态码定因。', 'error');
+          if (schema.startTime > requestAt) {
+            log(`时间检查：本次请求早于开放 ${schema.startTime - requestAt} ms。`, 'error');
           }
         }
+        if (notStarted) throw notStartedError(diagnostic.summary);
         throw new Error(`HTTP ${response.status}；${diagnostic.summary}`);
       }
       const result = diagnostic.result;
       if (!result || typeof result !== 'object') throw new Error(`服务器未返回有效JSON；${diagnostic.summary}`);
       timing.resultAt = Date.now();
-      log(`响应解析完成，状态码 ${result?.code ?? '未知'}`);
+      if (fullDetail) log(`响应解析完成，状态码 ${result?.code ?? '未知'}`);
       if (Number.isFinite(Number(result?.data?.createdTs)) && Number(result.data.createdTs) > 0) {
         timing.createdAt = Number(result.data.createdTs);
       }
@@ -591,7 +628,8 @@
       return result;
     } catch (e) {
       timing.duration = Math.round(performance.now() - started);
-      log(`请求异常：${e.message}，已等待 ${timing.duration} ms`, 'error');
+      // 「尚未开始填写」已由尝试结果行记录，不重复记为请求异常。
+      if (!e?.notStarted) log(`请求异常：${e.message}，已等待 ${timing.duration} ms`, 'error');
       throw e;
     } finally {
       clearTimeout(timeout);
@@ -604,25 +642,62 @@
       return;
     }
     const task = armed;
-    armed = null; // 只发一次：任何后续调用都不会重复提交
+    armed = null; // 任务已接手：任何后续 fire 调用都不会重复提交
     const timing = { target: task.target, triggerAt: Number(triggerAt) || Date.now() };
+    const interval = task.retryIntervalMs > 0 ? task.retryIntervalMs : RETRY_INTERVAL_MS;
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    let attempt = 0;
+    let retrying = false;
     try {
-      const r = await send(task.payload, timing);
-      let phase;
-      let message;
-      let seq = '';
-      if (r?.code === 0 && r.data?.aid != null && String(r.data.aid) !== '') {
-        phase = 'success';
-        seq = String(r.data.aid);
-        message = `WPS已确认提交成功，记录号：${seq}`;
-      } else if (typeof r?.code === 'number' && r.code !== 0) {
-        phase = 'rejected';
-        message = `WPS拒绝提交（${r.code}）：${clean(r.msg || r.message || r.result || '请查看网页提示')}`;
-      } else {
-        phase = 'unknown';
-        message = '响应没有可确认的记录号。请核对网页记录，不会自动重发。';
+      for (;;) {
+        if (retrying) {
+          await wait(interval);
+          if (retryStop) {
+            timing.attempts = attempt;
+            post('result', {
+              phase: 'cancelled',
+              message: `已请求停止重试；前 ${attempt} 次提交均未被记录。请核对网页后重新开始。`,
+              timing,
+            });
+            return;
+          }
+        }
+        attempt += 1;
+        timing.attempts = attempt;
+        let r;
+        let notStarted = false;
+        try {
+          r = await send(task.payload, timing, attempt);
+          notStarted = isNotStarted(r);
+        } catch (e) {
+          if (!e?.notStarted) throw e;
+          notStarted = true;
+        }
+        if (notStarted) {
+          if (!retrying) {
+            retrying = true;
+            log(`表单尚未开始填写，正在每 ${interval} ms 重试，直到提交成功一次……`);
+            post('retrying', { interval, attempt });
+          }
+          continue;
+        }
+        let phase;
+        let message;
+        let seq = '';
+        if (r?.code === 0 && r.data?.aid != null && String(r.data.aid) !== '') {
+          phase = 'success';
+          seq = String(r.data.aid);
+          message = `WPS已确认提交成功，记录号：${seq}${attempt > 1 ? `（第 ${attempt} 次尝试）` : ''}`;
+        } else if (typeof r?.code === 'number' && r.code !== 0) {
+          phase = 'rejected';
+          message = `WPS拒绝提交（${r.code}）：${clean(r.msg || r.message || r.result || '请查看网页提示')}`;
+        } else {
+          phase = 'unknown';
+          message = '响应没有可确认的记录号。请核对网页记录，不会自动重发。';
+        }
+        post('result', { phase, message, seq, timing });
+        return;
       }
-      post('result', { phase, message, seq, timing });
     } catch (e) {
       post('result', {
         phase: 'unknown',

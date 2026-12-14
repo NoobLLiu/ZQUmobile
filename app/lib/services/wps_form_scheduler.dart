@@ -162,6 +162,7 @@ String buildLogReport({
     ..writeln('响应类型：${t['responseType'] ?? '未记录'}')
     ..writeln('服务器摘要：${t['serverSummary'] ?? '未记录'}')
     ..writeln('往返：${text('duration')} ms')
+    ..writeln('提交次数：${text('attempts')}')
     ..writeln('状态：${state.phase.name}')
     ..writeln('校验值、Cookie和答案内容不包含在诊断中。')
     ..writeln();
