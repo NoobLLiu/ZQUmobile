@@ -42,12 +42,12 @@ fun UtilityScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (queried) "¥ 36.50" : "尚未查询",
+                        text = if (queried) "¥ 36.50" else "尚未查询",
                         style = MochiTheme.textStyles.largeTitle,
                         color = MochiTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = if (queried) "电费 ¥ 28.00 · 水费 ¥ 8.50" : "点击下方按钮查询宿舍水电余量",
+                        text = if (queried) "电费 ¥ 28.00 · 水费 ¥ 8.50" else "点击下方按钮查询宿舍水电余量",
                         style = MochiTheme.textStyles.footnote,
                         color = MochiTheme.colorScheme.onSurfaceVariant,
                     )
