@@ -47,3 +47,75 @@ jobs:
           name: mochi-compose-debug
           path: compose-app/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  publish-release:
+    name: 发布预览包到 GitHub / Gitee
+    needs: build-compose-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: mochi-ui-preview
+      APK_NAME: zhangshangyanyuan-mochi-preview.apk
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_HTTPS_PROXY: ${{ secrets.GITEE_HTTPS_PROXY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mochi-compose-debug
+          path: ${{ runner.temp }}/mochi-apk
+
+      - name: 规范化 APK 文件名
+        run: |
+          APK="$(find "${{ runner.temp }}/mochi-apk" -name '*.apk' | head -1)"
+          [ -n "$APK" ] || { echo '::error::找不到构建产物 APK'; exit 1; }
+          mv "$APK" "${{ runner.temp }}/mochi-apk/${APK_NAME}"
+          ls -lh "${{ runner.temp }}/mochi-apk/${APK_NAME}"
+
+      - name: 挂到 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target ui-test/mochi-compose \
+              --prerelease \
+              --title "掌上砚园 Mochi Compose UI 实验预览" \
+              --notes "ui-test/mochi-compose 分支的 Mochi Compose 原生 UI 预览包（仅布局替换，业务逻辑待迁移）。"
+          fi
+          gh release upload "$TAG" "${{ runner.temp }}/mochi-apk/${APK_NAME}" --clobber
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+
+      - name: 同步到 Gitee 镜像高速站
+        if: env.GITEE_TOKEN != ''
+        run: |
+          API="https://gitee.com/api/v5/repos/NoobLLiu/ZQUmobile"
+          APK="${{ runner.temp }}/mochi-apk/${APK_NAME}"
+          CURL_EXTRA=()
+          [ -n "$GITEE_HTTPS_PROXY" ] && CURL_EXTRA+=(--proxy "$GITEE_HTTPS_PROXY")
+          EXISTING=$(curl -sS --fail-with-body --max-time 180 "${CURL_EXTRA[@]}" \
+            "$API/releases?access_token=${GITEE_TOKEN}&per_page=100" \
+            | python3 -c "import sys,json; print(' '.join(str(r['id']) for r in json.load(sys.stdin) if r.get('tag_name')=='$TAG'))")
+          for rid in $EXISTING; do
+            echo "删除旧的 Gitee $TAG Release ($rid)"
+            curl -sS --fail-with-body --max-time 180 "${CURL_EXTRA[@]}" \
+              -X DELETE "$API/releases/${rid}?access_token=${GITEE_TOKEN}" -o /dev/null
+          done
+          CREATED=$(curl -sS --fail-with-body --max-time 180 "${CURL_EXTRA[@]}" \
+            -X POST "$API/releases" \
+            --data-urlencode "access_token=${GITEE_TOKEN}" \
+            --data-urlencode "tag_name=${TAG}" \
+            --data-urlencode "name=掌上砚园 Mochi Compose UI 实验预览" \
+            --data-urlencode "body=ui-test/mochi-compose 分支预览包；上游：https://github.com/NoobLLiu/ZQUmobile/releases/tag/${TAG}" \
+            --data-urlencode "target_commitish=master" \
+            --data-urlencode "prerelease=true")
+          RID=$(echo "$CREATED" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          echo "上传 APK 到 Gitee Release $RID"
+          curl -sS --fail-with-body --max-time 600 "${CURL_EXTRA[@]}" \
+            -X POST "$API/releases/${RID}/attach_files?access_token=${GITEE_TOKEN}" \
+            -F "file=@${APK}" -o /dev/null -w '用时 %{time_total}s，平均 %{speed_upload} B/s\n'
+          echo "Gitee 直链：https://gitee.com/NoobLLiu/ZQUmobile/releases/download/${TAG}/${APK_NAME}"
