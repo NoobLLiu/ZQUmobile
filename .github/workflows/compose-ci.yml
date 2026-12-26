@@ -1,0 +1,46 @@
+name: Compose UI Experiment
+
+on:
+  push:
+    branches: [ui-test/mochi-compose]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-compose-apk:
+    name: 构建 Mochi Compose APK
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: compose-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK 36
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK="${SDK//\\//}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager.bat" \
+            "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug APK
+        shell: bash
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochi-compose-debug
+          path: compose-app/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
