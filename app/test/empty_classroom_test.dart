@@ -478,6 +478,7 @@ void main() {
     testWidgets('无「全部」按钮，教学楼可多选，有「更多日期」按钮', (tester) async {
       await tester.pumpWidget(const MaterialApp(home: EmptyClassroomPage()));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
 
       expect(find.text('全部'), findsNothing);
       expect(find.text('第一教学楼'), findsOneWidget);
