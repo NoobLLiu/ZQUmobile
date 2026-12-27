@@ -7,6 +7,9 @@ import 'package:zhangshang_yanyuan/models/empty_classroom.dart';
 import 'package:zhangshang_yanyuan/pages/empty_classroom_page.dart';
 import 'package:zhangshang_yanyuan/services/classroom_directory.dart';
 import 'package:zhangshang_yanyuan/services/empty_room_query.dart';
+import 'package:zhangshang_yanyuan/services/room_scan_repository.dart';
+import 'package:zhangshang_yanyuan/services/timetable_repository.dart';
+import 'package:zhangshang_yanyuan/models/timetable.dart';
 import 'package:flutter/material.dart';
 
 RoomScanData _scanWith(List<(String position, RoomLesson lesson)> items) {
@@ -35,6 +38,22 @@ RoomScanData _scanWith(List<(String position, RoomLesson lesson)> items) {
     gradeTo: 2026,
   );
 }
+
+RoomScanData _sampleScan() => RoomScanData.fromJson({
+      ..._scanWith([
+        (
+          '1号教学楼101',
+          _lesson(
+            day: 1,
+            s: 1,
+            e: 2,
+            weeks: [for (var w = 1; w <= 20; w++) w],
+          ),
+        ),
+      ]).toJson(),
+      // 周一，20 周后末日为 2026-05-24（周日），便于测试稳定选中周日
+      'semesterStartDate': '2026-01-05',
+    });
 
 RoomLesson _lesson({
   int day = 1,
@@ -278,6 +297,80 @@ void main() {
       expect(lessons[1].startSection, 3);
     });
 
+    test('findRooms 支持多栋楼同时筛选', () {
+      final scan = _scanWith([]);
+      final both = findRooms(
+        scan: scan,
+        directory: directory,
+        week: 1,
+        day: 1,
+        sections: {1},
+        buildings: {1, 2},
+      );
+      expect(both.length, 161);
+
+      final onlyOne = findRooms(
+        scan: scan,
+        directory: directory,
+        week: 1,
+        day: 1,
+        sections: {1},
+        buildings: {1},
+      );
+      expect(onlyOne.length, 90);
+      expect(onlyOne.every((r) => r.room.building == 1), isTrue);
+
+      final onlyTwo = findRooms(
+        scan: scan,
+        directory: directory,
+        week: 1,
+        day: 1,
+        sections: {1},
+        buildings: {2},
+      );
+      expect(onlyTwo.length, 71);
+      expect(onlyTwo.every((r) => r.room.building == 2), isTrue);
+
+      expect(
+        findRooms(
+          scan: scan,
+          directory: directory,
+          week: 1,
+          day: 1,
+          sections: {1},
+          buildings: {},
+        ),
+        isEmpty,
+      );
+    });
+
+    test('semesterDateRange 优先个人课表，退回扫描数据', () {
+      final tt = Timetable(
+        term: '202601',
+        termName: '2026-2027-1',
+        totalWeeks: 20,
+        semesterStartDate: '2026-08-31',
+        courses: const [],
+        timeSlots: const [],
+      );
+      final range = semesterDateRange(timetable: tt);
+      expect(range, isNotNull);
+      expect(range!.$1, DateTime(2026, 8, 31));
+      expect(range.$2, DateTime(2027, 1, 17)); // 第 1 周周一 ~ 第 20 周周日
+
+      final scan = RoomScanData.fromJson({
+        ..._scanWith([
+          ('1号教学楼101', _lesson(day: 1, s: 1, e: 2, weeks: [1, 2, 3])),
+        ]).toJson(),
+        'semesterStartDate': '2026-08-31',
+      });
+      final fromScan = semesterDateRange(scan: scan);
+      expect(fromScan!.$1, DateTime(2026, 8, 31));
+      expect(fromScan.$2, DateTime(2026, 9, 20)); // 按最大周次 3 推算
+
+      expect(semesterDateRange(), isNull);
+    });
+
     test('weeksLabel 连续周合并展示', () {
       expect(weeksLabel([1, 2, 3, 4]), '1-4周');
       expect(weeksLabel([1, 2, 3, 4, 10]), '1-4,10周');
@@ -362,6 +455,8 @@ void main() {
   group('空教室页面', () {
     testWidgets('无扫描数据时显示引导卡', (tester) async {
       SharedPreferences.setMockInitialValues({});
+      await RoomScanRepository.clear();
+      await TimetableRepository.clear();
       await tester.pumpWidget(const MaterialApp(home: EmptyClassroomPage()));
       await tester.pumpAndSettle();
 
@@ -369,6 +464,96 @@ void main() {
       expect(find.text('去扫描教室数据'), findsOneWidget);
       // 无数据时不渲染查询按钮（引导用户先扫描）
       expect(find.text('查询空教室'), findsNothing);
+    });
+  });
+
+  group('空教室页面（已扫描）', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await RoomScanRepository.clear();
+      await TimetableRepository.clear();
+      await RoomScanRepository.save(_sampleScan());
+    });
+
+    testWidgets('无「全部」按钮，教学楼可多选，有「更多日期」按钮', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: EmptyClassroomPage()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('全部'), findsNothing);
+      expect(find.text('第一教学楼'), findsOneWidget);
+      expect(find.text('第二教学楼'), findsOneWidget);
+      expect(find.text('更多日期'), findsOneWidget);
+
+      // 默认两栋都选中
+      await tester.tap(find.text('查询空教室'));
+      await tester.pumpAndSettle();
+      expect(find.text('第一教学楼 1F'), findsOneWidget);
+      expect(find.text('第二教学楼 2F'), findsOneWidget);
+
+      // 取消第二教学楼，只剩一教
+      await tester.tap(find.text('第二教学楼'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查询空教室'));
+      await tester.pumpAndSettle();
+      expect(find.text('第一教学楼 1F'), findsOneWidget);
+      expect(find.text('第二教学楼 2F'), findsNothing);
+
+      // 再点回来，两栋可同时选中
+      await tester.tap(find.text('第二教学楼'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查询空教室'));
+      await tester.pumpAndSettle();
+      expect(find.text('第二教学楼 2F'), findsOneWidget);
+    });
+
+    testWidgets('点「更多日期」打开本学期日期选择器', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: EmptyClassroomPage()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('更多日期'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+    });
+
+    testWidgets('教室课表弹窗可通过「更多」选第 x 周或全部周次', (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: EmptyClassroomPage()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查询空教室'));
+      await tester.pumpAndSettle();
+
+      // 点 1-101（所选日期无课，属于空教室）
+      await tester.tap(find.text('101').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('更多'), findsOneWidget);
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择周次'), findsOneWidget);
+      expect(find.text('全部周次'), findsOneWidget);
+      expect(find.text('第 1 周'), findsOneWidget);
+      expect(find.text('第 20 周'), findsOneWidget);
+
+      // 选第 1 周：网格展示一教 101 周一 1-2 节的排课
+      await tester.tap(find.text('第 1 周'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('· 第 1 周'), findsOneWidget);
+      expect(find.text('课程1'), findsWidgets);
+
+      // 选第 10 周：该课不在第 10 周
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('第 10 周'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('· 第 10 周'), findsOneWidget);
+      expect(find.text('课程1'), findsNothing);
+
+      // 选全部周次：不限周次展示
+      await tester.tap(find.text('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部周次'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('· 全部周次'), findsOneWidget);
+      expect(find.text('课程1'), findsWidgets);
     });
   });
 }

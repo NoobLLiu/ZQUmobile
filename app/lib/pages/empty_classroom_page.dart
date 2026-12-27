@@ -1,8 +1,9 @@
 /// 空教室查询页（版式参考 where_to_study 的查询页）。
 ///
 /// 数据来自「扫描教室」采集的班级课表排课记录（见 zqu_room_scan.js），
-/// 查询完全在本机完成：选校区 → 楼栋 + 日期 + 节次，从内置教室目录里
-/// 找出该时段没有任何排课的教室；点教室小片可查看该教室当天的课表。
+/// 查询完全在本机完成：选校区 → 楼栋（可多选）+ 日期（本学期任意一天）
+/// + 节次，从内置教室目录里找出该时段没有任何排课的教室；点教室小片
+/// 可查看该教室当天、指定周次或全部周次的课表。
 ///
 /// 星湖校区用地已转为住宅用地（肇庆市自然资源局 2026-10 规划公示），
 /// 切到星湖校区时展示公示图并附说明文字。
@@ -44,10 +45,10 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
 
   _Campus _campus = _Campus.main;
   DateTime _selectedDate = DateTime.now();
-  int? _building; // null=全部
+  Set<int> _buildings = {1, 2}; // 教学楼多选，默认一教 + 二教
   Set<int> _sections = {};
   int? _manualWeek; // 没有开学日期时的手动周次
-  bool _dateExpanded = false; // 展开 15 天日期选择
+  bool _dateExpanded = false; // 展开近期日期选择
   bool _todayExpanded = false; // 当天课程卡展开/折叠
 
   List<RoomQueryResult>? _results;
@@ -89,15 +90,32 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
     final directory = await ClassroomDirectory.load();
     final timetable = await TimetableRepository.load();
     if (!mounted) return;
+    final range = semesterDateRange(timetable: timetable, scan: scan);
+    var date = _selectedDate;
+    if (range != null) {
+      if (date.isBefore(range.$1)) date = range.$1;
+      if (date.isAfter(range.$2)) date = range.$2;
+    }
     setState(() {
       _scan = scan;
       _directory = directory;
       _timetable = timetable;
+      _selectedDate = date;
       _loadingData = false;
     });
   }
 
   // ------------------------------------------------------------ 查询参数
+
+  /// 本学期日期范围（第 1 周周一 ~ 最后一天）；无开学日期时返回 null。
+  (DateTime start, DateTime end)? get _semesterRange =>
+      semesterDateRange(timetable: _timetable, scan: _scan);
+
+  int get _semesterWeeks {
+    final range = _semesterRange;
+    if (range == null) return 25;
+    return range.$2.difference(range.$1).inDays ~/ 7 + 1;
+  }
 
   /// 查询周次：优先用课表推算，退回扫描数据里的开学日期，再退回手动选择。
   int? get _effectiveWeek {
@@ -139,6 +157,13 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
         .where((c) => c.day == _selectedDay && c.weeks.contains(week))
         .toList()
       ..sort((a, b) => a.startSection.compareTo(b.startSection));
+  }
+
+  void _toggleBuilding(int building) {
+    setState(() {
+      if (!_buildings.remove(building)) _buildings.add(building);
+      _results = null;
+    });
   }
 
   void _setSections(Set<int> sections) {
@@ -188,6 +213,12 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
       );
       return;
     }
+    if (_buildings.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请至少选择一栋教学楼')),
+      );
+      return;
+    }
     if (_sections.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('请至少选择一个节次')),
@@ -201,7 +232,7 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
       week: week,
       day: _selectedDay,
       sections: _sections,
-      building: _building,
+      buildings: _buildings,
     );
     setState(() {
       _results = results;
@@ -245,8 +276,33 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
         dateLabel: _dateLabel(_selectedDate),
         day: _selectedDay,
         week: _effectiveWeek,
+        maxWeek: _semesterWeeks,
       ),
     );
+  }
+
+  /// 打开本学期日期选择器。
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final range = _semesterRange;
+    final first = range?.$1 ?? DateTime(now.year, 1, 1);
+    final last = range?.$2 ?? DateTime(now.year, 12, 31);
+    var initial = _selectedDate;
+    if (initial.isBefore(first)) initial = first;
+    if (initial.isAfter(last)) initial = last;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
+      helpText: '选择本学期内的日期',
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDate = DateTime(picked.year, picked.month, picked.day);
+        _results = null;
+      });
+    }
   }
 
   // ------------------------------------------------------------ UI
@@ -263,7 +319,8 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
         .inDays;
     if (diff == 0) return '今天 ${_weekdayLabel(d)}';
     if (diff == 1) return '明天 ${_weekdayLabel(d)}';
-    return '${d.month}-${d.day} ${_weekdayLabel(d)}';
+    final year = d.year == now.year ? '' : '${d.year}-';
+    return '$year${d.month}-${d.day} ${_weekdayLabel(d)}';
   }
 
   String _sectionLabel(Set<int> sections) {
@@ -336,6 +393,10 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
   /// 卡 2：选择校区（校区切换 + 日期 + 周次）。
   Widget _buildCampusCard(ThemeData theme) {
     final scheme = theme.colorScheme;
+    final range = _semesterRange;
+    final semesterWeeks = range == null
+        ? 25
+        : range.$2.difference(range.$1).inDays ~/ 7 + 1;
     return Card(
       color: theme.colorScheme.surfaceContainerLow,
       child: Padding(
@@ -366,7 +427,7 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
             if (_campus != _Campus.xinghu) ...[
               const SizedBox(height: 12),
 
-              // 日期 + 周次 + 15 天展开开关
+              // 日期 + 周次 + 更多日期
               Row(
                 children: [
                   Text(
@@ -377,9 +438,16 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
                   ),
                   const Spacer(),
                   _buildWeekBadge(theme),
+                  const SizedBox(width: 4),
+                  ActionChip(
+                    avatar: const Icon(Icons.calendar_today_outlined, size: 15),
+                    label: const Text('更多日期'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _pickDate,
+                  ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: _dateExpanded ? '收起日期列表' : '展开 15 天内的日期',
+                    tooltip: _dateExpanded ? '收起近期日期' : '展开近期日期',
                     icon: Icon(_dateExpanded
                         ? Icons.expand_less
                         : Icons.calendar_month_outlined),
@@ -388,8 +456,20 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
                   ),
                 ],
               ),
+              if (range != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '本学期：${range.$1.month}-${range.$1.day} ~ '
+                  '${range.$2.month}-${range.$2.day}（第 1-$semesterWeeks 周）',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
 
-              // 快捷日期（三个固定片，Wrap 保证不溢出）
+              // 快捷日期（仅本学期内）+ 展开时近期日期片
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -399,36 +479,40 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
                     (1, '明天'),
                     (2, '后天'),
                   ])
-                    ChoiceChip(
-                      label: Text(label),
-                      selected: _sameDay(
-                          DateTime.now().add(Duration(days: offset)),
-                          _selectedDate),
-                      showCheckmark: false,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() {
-                        _selectedDate =
-                            DateTime.now().add(Duration(days: offset));
-                        _results = null;
-                      }),
-                    ),
-                  // 展开时：15 天内的完整日期片
-                  if (_dateExpanded)
-                    for (var i = 0; i < 15; i++)
+                    if (_inSemester(
+                        DateTime.now().add(Duration(days: offset)), range))
                       ChoiceChip(
-                        label: Text(_dateLabel(
-                            DateTime.now().add(Duration(days: i)))),
+                        label: Text(label),
                         selected: _sameDay(
-                            DateTime.now().add(Duration(days: i)),
+                            DateTime.now().add(Duration(days: offset)),
                             _selectedDate),
                         showCheckmark: false,
                         visualDensity: VisualDensity.compact,
                         onSelected: (_) => setState(() {
                           _selectedDate =
-                              DateTime.now().add(Duration(days: i));
+                              DateTime.now().add(Duration(days: offset));
                           _results = null;
                         }),
                       ),
+                  // 展开时：近期 15 天内的日期片
+                  if (_dateExpanded)
+                    for (var i = 0; i < 15; i++)
+                      if (_inSemester(
+                          DateTime.now().add(Duration(days: i)), range))
+                        ChoiceChip(
+                          label: Text(_dateLabel(
+                              DateTime.now().add(Duration(days: i)))),
+                          selected: _sameDay(
+                              DateTime.now().add(Duration(days: i)),
+                              _selectedDate),
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => setState(() {
+                            _selectedDate =
+                                DateTime.now().add(Duration(days: i));
+                            _results = null;
+                          }),
+                        ),
                 ],
               ),
             ],
@@ -669,28 +753,14 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
               runSpacing: 8,
               children: [
                 _BuildingChip(
-                  label: '全部',
-                  selected: _building == null,
-                  onTap: () => setState(() {
-                    _building = null;
-                    _results = null;
-                  }),
-                ),
-                _BuildingChip(
                   label: '第一教学楼',
-                  selected: _building == 1,
-                  onTap: () => setState(() {
-                    _building = 1;
-                    _results = null;
-                  }),
+                  selected: _buildings.contains(1),
+                  onTap: () => _toggleBuilding(1),
                 ),
                 _BuildingChip(
                   label: '第二教学楼',
-                  selected: _building == 2,
-                  onTap: () => setState(() {
-                    _building = 2;
-                    _results = null;
-                  }),
+                  selected: _buildings.contains(2),
+                  onTap: () => _toggleBuilding(2),
                 ),
               ],
             ),
@@ -742,7 +812,7 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
-                    '这个时段一教二教全都排了课',
+                    '所选教学楼在这个时段全都排了课',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -849,6 +919,14 @@ class _EmptyClassroomPageState extends State<EmptyClassroomPage> {
 
   static bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
+
+  static DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  bool _inSemester(DateTime d, (DateTime start, DateTime end)? range) {
+    if (range == null) return true;
+    final day = _dayOnly(d);
+    return !day.isBefore(range.$1) && !day.isAfter(range.$2);
+  }
 }
 
 /// 没有扫描数据时的引导卡。
@@ -1141,10 +1219,10 @@ class _RoomChip extends StatelessWidget {
   }
 }
 
-/// 教室当天/本周课表弹窗。
+/// 教室当天/本周/指定周次课表弹窗。
 ///
 /// 当天视图：左列节次 + 作息时间，右列该节的课程（连续同课合并）；
-/// 本周视图：节次 × 星期 的网格课表。顶部可切换。
+/// 周视图：节次 × 星期 的网格课表，可通过「更多」选择第 x 周或全部周次。
 class _RoomScheduleDialog extends StatefulWidget {
   const _RoomScheduleDialog({
     required this.scan,
@@ -1154,6 +1232,7 @@ class _RoomScheduleDialog extends StatefulWidget {
     required this.dateLabel,
     required this.day,
     required this.week,
+    required this.maxWeek,
   });
 
   final RoomScanData scan;
@@ -1163,6 +1242,7 @@ class _RoomScheduleDialog extends StatefulWidget {
   final String dateLabel;
   final int day;
   final int? week;
+  final int maxWeek; // 周次选择上限
 
   @override
   State<_RoomScheduleDialog> createState() => _RoomScheduleDialogState();
@@ -1170,6 +1250,17 @@ class _RoomScheduleDialog extends StatefulWidget {
 
 class _RoomScheduleDialogState extends State<_RoomScheduleDialog> {
   bool _weekView = false;
+  int? _selectedWeek;
+  bool _allWeeks = false; // 全部周次一览
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedWeek = widget.week;
+  }
+
+  /// 周视图实际筛选的周次：null 表示不限周次（显示全部周次）。
+  int? get _gridWeek => _allWeeks ? null : _selectedWeek;
 
   static final List<TimeSlot> _slots =
       kPresetTimeSlots.map((e) => TimeSlot.fromJson(e)).toList();
@@ -1246,40 +1337,34 @@ class _RoomScheduleDialogState extends State<_RoomScheduleDialog> {
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Row(
                 children: [
-                  Text(
-                    widget.dateLabel,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                  Expanded(
+                    child: Text(
+                      _allWeeks
+                          ? '${widget.dateLabel} · 全部周次'
+                          : _selectedWeek != null
+                              ? '${widget.dateLabel} · 第 $_selectedWeek 周'
+                              : widget.dateLabel,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  const Spacer(),
-                  InkWell(
-                    onTap: () => setState(() => _weekView = !_weekView),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _weekView
-                                ? Icons.calendar_view_day
-                                : Icons.calendar_view_week,
-                            size: 15,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _weekView ? '看当天' : '看本周',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  const SizedBox(width: 4),
+                  _dialogAction(
+                    theme,
+                    Icons.more_horiz,
+                    '更多',
+                    _openWeekPicker,
+                  ),
+                  _dialogAction(
+                    theme,
+                    _weekView
+                        ? Icons.calendar_view_day
+                        : Icons.calendar_view_week,
+                    _weekView ? '看当天' : '看本周',
+                    () => setState(() => _weekView = !_weekView),
                   ),
                 ],
               ),
@@ -1297,6 +1382,96 @@ class _RoomScheduleDialogState extends State<_RoomScheduleDialog> {
         ),
       ],
     );
+  }
+
+  Widget _dialogAction(
+    ThemeData theme,
+    IconData icon,
+    String label,
+    VoidCallback onTap,
+  ) {
+    final scheme = theme.colorScheme;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: scheme.primary),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 「更多」：选第 x 周或全部周次查看该教室排课。
+  Future<void> _openWeekPicker() async {
+    final theme = Theme.of(context);
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '选择周次',
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '查看 ${widget.room.buildingName} ${widget.room.number} '
+                '指定周次或全部周次的排课',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('全部周次'),
+                    selected: _allWeeks,
+                    showCheckmark: false,
+                    onSelected: (_) => Navigator.of(ctx).pop(-1),
+                  ),
+                  for (var w = 1; w <= widget.maxWeek; w++)
+                    ChoiceChip(
+                      label: Text('第 $w 周'),
+                      selected: !_allWeeks && _selectedWeek == w,
+                      showCheckmark: false,
+                      onSelected: (_) => Navigator.of(ctx).pop(w),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // -1 代表「全部周次」
+    if (picked != null && mounted) {
+      setState(() {
+        _weekView = true;
+        _allWeeks = picked == -1;
+        _selectedWeek = _allWeeks ? null : picked;
+      });
+    }
   }
 
   /// 当天视图：两列列表（左：节次 + 时间；右：课程）。
@@ -1397,10 +1572,10 @@ class _RoomScheduleDialogState extends State<_RoomScheduleDialog> {
     return '$s-$e';
   }
 
-  /// 本周视图：节次 × 星期 的网格课表。
+  /// 周视图：节次 × 星期 的网格课表（[week] 为 null 时展示全部周次）。
   Widget _buildWeekGrid(ThemeData theme) {
     final scheme = theme.colorScheme;
-    final week = widget.week;
+    final week = _gridWeek;
 
     // 按星期分组的本周排课
     final byDay = <int, List<RoomLesson>>{};

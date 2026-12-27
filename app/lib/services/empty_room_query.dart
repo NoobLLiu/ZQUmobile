@@ -12,6 +12,7 @@
 library;
 
 import '../models/empty_classroom.dart';
+import '../models/timetable.dart';
 import 'classroom_directory.dart';
 
 /// 归一化后的教室引用。
@@ -181,8 +182,8 @@ class RoomOccupancyIndex {
 
 /// 查询空教室。
 ///
-/// 返回目录里 [building]（null=全部楼栋）的所有教室，空教室在前，
-/// 被占用教室携带占用信息附在后面（调用方决定是否展示）。
+/// 返回目录里 [buildings]（或单栋 [building]；均为 null 表示全部楼栋）的
+/// 所有教室，空教室在前，被占用教室携带占用信息附在后面（调用方决定是否展示）。
 List<RoomQueryResult> findRooms({
   required RoomScanData scan,
   required ClassroomDirectory directory,
@@ -190,12 +191,14 @@ List<RoomQueryResult> findRooms({
   required int day,
   required Set<int> sections,
   int? building,
+  Set<int>? buildings,
 }) {
   assert(sections.isNotEmpty, '节次不能为空');
+  final allowed = buildings ?? (building == null ? null : {building});
   final index = RoomOccupancyIndex(scan, directory);
   final results = <RoomQueryResult>[];
   for (final room in directory.rooms) {
-    if (building != null && room.building != building) continue;
+    if (allowed != null && !allowed.contains(room.building)) continue;
     final ref = RoomRef(building: room.building, number: room.number);
     final occupied = index.occupiedBy(ref, week, day, sections);
     results.add(RoomQueryResult(
@@ -233,6 +236,34 @@ List<RoomLesson> daySchedule({
   final hit = lessons.where(visible).toList();
   hit.sort((a, b) => a.startSection.compareTo(b.startSection));
   return hit;
+}
+
+/// 推算本学期范围：第 1 周周一 ~ 最后一天（可按此范围选任意一天）。
+///
+/// 开学日期优先取个人课表，退回扫描数据；总周数优先取个人课表，
+/// 其次取扫描排课里出现的最大周次，最后按 [fallbackWeeks] 兜底。
+(DateTime start, DateTime end)? semesterDateRange({
+  Timetable? timetable,
+  RoomScanData? scan,
+  int fallbackWeeks = 25,
+}) {
+  final raw = (timetable?.semesterStartDate ?? '').isNotEmpty
+      ? timetable!.semesterStartDate
+      : (scan?.semesterStartDate ?? '');
+  final parsed = DateTime.tryParse(raw);
+  if (parsed == null) return null;
+  final monday = DateTime(parsed.year, parsed.month, parsed.day);
+
+  var weeks = timetable?.totalWeeks ?? 0;
+  if (weeks <= 0 && scan != null) {
+    for (final l in scan.lessons) {
+      for (final w in l.weeks) {
+        if (w > weeks) weeks = w;
+      }
+    }
+  }
+  if (weeks <= 0) weeks = fallbackWeeks;
+  return (monday, monday.add(Duration(days: weeks * 7 - 1)));
 }
 
 /// 周次列表的紧凑文本（如 "1-16周" / "1-8,10-17周"）。
