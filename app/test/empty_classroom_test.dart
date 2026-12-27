@@ -547,7 +547,7 @@ void main() {
       expect(txt('选择周次'), findsOneWidget);
       expect(txt('全部周次'), findsOneWidget);
       expect(txt('第 1 周'), findsOneWidget);
-      expect(txt('第 20 周'), findsOneWidget);
+      expect(txt('第 20 周'), findsWidgets); // 底部选择框 + 页面周次徽标
 
       // 选第 1 周：网格展示一教 101 周一 1-2 节的排课
       await tester.tap(txt('第 1 周'));
