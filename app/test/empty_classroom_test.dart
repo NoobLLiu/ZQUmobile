@@ -47,11 +47,11 @@ RoomScanData _sampleScan() => RoomScanData.fromJson({
             day: 1,
             s: 1,
             e: 2,
-            weeks: [for (var w = 1; w <= 20; w++) w],
+            weeks: [1, 2, 3],
           ),
         ),
       ]).toJson(),
-      // 周一，20 周后末日为 2026-05-24（周日），便于测试稳定选中周日
+      // 第 1 周周一；学期总周数由测试里的 Timetable 提供（20 周）
       'semesterStartDate': '2026-01-05',
     });
 
@@ -473,6 +473,16 @@ void main() {
       await RoomScanRepository.clear();
       await TimetableRepository.clear();
       await RoomScanRepository.save(_sampleScan());
+      await TimetableRepository.save(
+        Timetable(
+          term: '202601',
+          termName: '2026-2027-1',
+          totalWeeks: 20,
+          semesterStartDate: '2026-01-05', // 周一，20 周后末日 2026-05-24（周日）
+          courses: const [],
+          timeSlots: const [],
+        ),
+      );
     });
 
     // 按钮内 Text 在默认 skipOffstage 下会被过滤；统一放宽查找并放大视口。
