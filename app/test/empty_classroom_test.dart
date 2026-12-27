@@ -486,6 +486,7 @@ void main() {
       expect(find.text('更多日期'), findsOneWidget);
 
       // 默认两栋都选中
+      debugDumpApp();
       await tester.tap(find.text('查询空教室'));
       await tester.pumpAndSettle();
       expect(find.text('第一教学楼 1F'), findsOneWidget);
