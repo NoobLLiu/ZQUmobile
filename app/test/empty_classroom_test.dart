@@ -486,7 +486,10 @@ void main() {
       expect(find.text('更多日期'), findsOneWidget);
 
       // 默认两栋都选中
-      debugDumpApp();
+      debugPrint('DIAG text=${find.text('查询空教室').evaluate().length} '
+          'noSkip=${find.text('查询空教室', skipOffstage: false).evaluate().length} '
+          'pred=${find.byWidgetPredicate((w) => w is Text && w.data == '查询空教室').evaluate().length} '
+          'filled=${find.byType(FilledButton).evaluate().length}');
       await tester.tap(find.text('查询空教室'));
       await tester.pumpAndSettle();
       expect(find.text('第一教学楼 1F'), findsOneWidget);
